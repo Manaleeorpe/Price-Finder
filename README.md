@@ -2,8 +2,6 @@
 
 A Go-based backend service that extracts product details from e-commerce product pages, stores price snapshots, and finds similar products across other marketplaces.
 
-This project is designed to solve a practical problem recruiters can evaluate quickly: **given one product URL, can we automatically fetch price data and compare alternatives from other sites?**
-
 ## What this project does
 
 - Accepts a product URL and extracts product name + price.
@@ -132,8 +130,6 @@ pkg/services/                 # scraping/search/filter/similarity services
 pkg/utils/                    # parsing helpers
 ```
 
-## Recruiter notes
-
 This repository demonstrates:
 
 - Building a real backend service in Go with clean package separation.
@@ -141,14 +137,7 @@ This repository demonstrates:
 - Combining scraping + API integration + persistence in one workflow.
 - Practical handling of deduplication, URL quality filtering, and fuzzy product matching.
 
-Potential next improvements:
-
-- Add test coverage for extractor and similarity logic.
-- Add authentication/rate-limits for public API usage.
-- Add observability (structured logs + metrics).
-- Add Swagger/OpenAPI docs.
-
-## Recruiter Quick Demo
+## Quick Demo
 
 Use these commands to test the main flow quickly after starting the server.
 
@@ -211,7 +200,3 @@ Sample response (`200 OK`):
 ]
 ```
 
-### Notes for reviewers
-
-- Response fields may vary slightly depending on site markup and external API availability.
-- The first endpoint must run successfully before using `GET /Compare/{ID}` because comparison requires a saved `Product_url` ID.
