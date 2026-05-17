@@ -1,14 +1,14 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"net/url"
 	"price_finder/pkg/config"
+	"price_finder/pkg/httpclient"
 	"price_finder/pkg/models"
 	"regexp"
 	"strings"
@@ -36,38 +36,18 @@ func ParseURL(raw string) (*ParsedURL, error) {
 
 }
 
-func FetchHTML(rawURL string) (string, error) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
+var (
+	scraperClient = httpclient.NewClient(10 * time.Second) // Marketplace scraping
+	crawlClient   = httpclient.NewClient(30 * time.Second) // Crawl4AI (slower)
+	llmClient     = httpclient.NewClient(60 * time.Second) // LLM calls (slowest)
+)
 
-	req, err := http.NewRequest("GET", rawURL, nil)
-
+func FetchHTML(ctx context.Context, rawURL string) (string, error) {
+	body, err := scraperClient.Get(ctx, rawURL)
 	if err != nil {
 		return "", err
 	}
-
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-
-	resp, err := client.Do(req)
-
-	if err != nil {
-		return "", err
-	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("non-200 status: %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-
 	return string(body), nil
-
 }
 
 func CreateProductUrlService(productURL *models.Product_url) (*models.Product_url, error) {
@@ -407,110 +387,71 @@ func NormalizeName(raw string) string {
 
 }
 
-func ScrapeProductObject(url string, marketplace string) (*models.Product, error) {
+func ScrapeProductObject(ctx context.Context, url string, marketplace string) (*models.Product, error) {
 
-	html, err := FetchHTML(url)
+	html, err := FetchHTML(ctx, url)
 	if err != nil {
-		return nil, errors.New("Could not fetch HTML")
+		log.Printf("[scrape] FetchHTML failed for %s: %v", url, err)
+		return nil, fmt.Errorf("could not fetch HTML: %w", err)
 	}
+	log.Printf("[scrape] FetchHTML ok for %s (%d bytes)", marketplace, len(html))
 
 	// 1️⃣ JSON-LD
 	product, ok := ExtractJSONLD(html)
 	if ok && ValidProduct(product) {
-		log.Printf("Product extracted by JSON-LD: %s", product.Name)
+		log.Printf("[scrape] JSON-LD ok: name=%q price=%q", product.Name, product.Price)
+		return product, nil
 	}
+	log.Printf("[scrape] JSON-LD failed for %s (ok=%v)", marketplace, ok)
 
-	// 2️⃣ DOM (original HTML)
-	if !ValidProduct(product) {
-		product = ExtractProductFromDOM(html, marketplace)
-		if ValidProduct(product) {
-			log.Printf("Product extracted by DOM: %s", product.Name)
-		}
+	// 2️⃣ DOM
+	product = ExtractProductFromDOM(html, marketplace)
+	if ValidProduct(product) {
+		log.Printf("[scrape] DOM ok: name=%q price=%q", product.Name, product.Price)
+		return product, nil
 	}
+	log.Printf("[scrape] DOM failed for %s", marketplace)
 
 	// 3️⃣ Crawl4AI → DOM
-	var crawlHTML string
-	if !ValidProduct(product) {
-
-		crawlResp, err := CallCrawlAPI(url)
-		if err != nil {
-			return nil, errors.New("Crawl4AI failed")
-		}
-
+	crawlResp, err := CallCrawlAPI(ctx, url)
+	if err != nil {
+		log.Printf("[scrape] Crawl4AI request failed for %s: %v", marketplace, err)
+	} else {
 		var crawlData models.CrawlResponse
-
 		if err := json.Unmarshal([]byte(crawlResp), &crawlData); err != nil {
-			log.Println("Unmarshal error:", err)
-			return nil, errors.New("Invalid Crawl4AI response")
-		}
-
-		//fmt.Print(crawlData)
-
-		if !crawlData.Success || len(crawlData.Results) == 0 {
-			return nil, errors.New("Crawl4AI returned no results")
-		}
-
-		crawlHTML = crawlData.Results[0].HTML
-
-		product = ExtractProductFromDOM(crawlHTML, marketplace)
-		if ValidProduct(product) {
-			log.Printf("Product extracted by Crawl4AI DOM: %s", product.Name)
+			log.Printf("[scrape] Crawl4AI unmarshal failed: %v", err)
+		} else if !crawlData.Success || len(crawlData.Results) == 0 {
+			log.Printf("[scrape] Crawl4AI returned no results (success=%v, count=%d)", crawlData.Success, len(crawlData.Results))
+		} else {
+			log.Printf("[scrape] Crawl4AI HTML ok (%d bytes)", len(crawlData.Results[0].HTML))
+			product = ExtractProductFromDOM(crawlData.Results[0].HTML, marketplace)
+			if ValidProduct(product) {
+				log.Printf("[scrape] Crawl4AI DOM ok: name=%q price=%q", product.Name, product.Price)
+				return product, nil
+			}
+			log.Printf("[scrape] Crawl4AI DOM failed for %s", marketplace)
 		}
 	}
 
 	// 4️⃣ Crawl4AI + LLM
-	if !ValidProduct(product) {
-
-		crawlLLMResp, err := CallCrawlAPIWithLLM(url)
-		if err != nil {
-			return nil, errors.New("Crawl4AI + LLM failed")
-
-		}
-
+	crawlLLMResp, err := CallCrawlAPIWithLLM(ctx, url)
+	if err != nil {
+		log.Printf("[scrape] Crawl4AI+LLM request failed for %s: %v", marketplace, err)
+	} else {
+		log.Printf("[scrape] raw LLM response: %s", crawlLLMResp)
 		product, err = ExtractProductModelFromLLMResponse(crawlLLMResp)
 		if err != nil {
-			return nil, errors.New("Failed to extract product from LLM response")
-
-		}
-
-		if ValidProduct(product) {
-			log.Printf("Product extracted by Crawl4AI + LLM: %s", product.Name)
+			log.Printf("[scrape] LLM response parse failed for %s: %v", marketplace, err)
+		} else if ValidProduct(product) {
+			log.Printf("[scrape] Crawl4AI+LLM ok: name=%q price=%q", product.Name, product.Price)
+			return product, nil
+		} else {
+			log.Printf("[scrape] Crawl4AI+LLM returned invalid product for %s", marketplace)
 		}
 	}
 
-	/* 5️⃣ Regex (FINAL fallback)
-	if !ValidProduct(product) {
-
-		// reuse Crawl4AI HTML if available
-		/*crawlResp, err := CallCrawlAPI(createProductUrl.Url)
-		if err != nil {
-			http.Error(w, "Regex fallback failed", http.StatusBadGateway)
-			return
-		}
-
-		var crawlData CrawlResponse
-
-		if err := json.Unmarshal([]byte(crawlHTML), &crawlData); err != nil {
-			log.Println("Unmarshal error:2", err)
-			http.Error(w, "Invalid Crawl4AI response", http.StatusBadGateway)
-			return
-		}
-		//fmt.Print(crawlData)
-
-		if crawlData.Success && len(crawlData.Results) > 0 {
-			price := ExtractProductFromRegex(crawlData.Results[0].HTML)
-			log.Printf("Price extracted by Regex fallback: %s", price)
-		}
-	}*/
-
-	// 6️⃣ Final guard
-	if !ValidProduct(product) {
-		return nil, errors.New("Product not found")
-
-	}
-
-	return product, nil
-
+	log.Printf("[scrape] all methods exhausted for %s (%s)", marketplace, url)
+	return nil, errors.New("Product not found")
 }
 
 func Tokenize(s string) []string {

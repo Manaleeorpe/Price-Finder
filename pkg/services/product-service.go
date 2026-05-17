@@ -50,7 +50,7 @@ func ValidProduct(product *models.Product) bool {
 
 	if strings.Contains(name, "keyboard shortcut") ||
 		strings.Contains(name, "product summary") ||
-		len(product.Name) > 120 || len(product.Name) < 5 {
+		len(product.Name) > 300 || len(product.Name) < 5 {
 		return false
 	}
 

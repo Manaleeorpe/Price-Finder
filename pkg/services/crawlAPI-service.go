@@ -2,11 +2,10 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
-	"net/http"
 	"net/url"
 	"os"
 	"price_finder/pkg/models"
@@ -22,98 +21,59 @@ type CrawlRequest struct {
 	Format string   `json:"format"`
 }
 
-func CallCrawlAPI(url string) (string, error) {
+func CallCrawlAPI(ctx context.Context, url string) (string, error) {
 	Crawl4AIUrl := os.Getenv("Crawl4AIUrl")
 
 	payload := CrawlRequest{
 		Urls: []string{url},
-		//Format: "markdown",
 	}
+	jsonBody, _ := json.Marshal(payload)
 
-	jsonBody, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequest(
-		"POST",
-		Crawl4AIUrl,
-		bytes.NewBuffer(jsonBody),
-	)
-
-	if err != nil {
-		return "", err
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := crawlClient.Post(ctx, Crawl4AIUrl, bytes.NewBuffer(jsonBody))
 	if err != nil {
 		return "", err
 	}
 	return string(body), nil
-
 }
 
-func CallCrawlAPIWithLLM(targetURL string) (string, error) {
-	base := os.Getenv("Crawl4AILLMUrl") // http://localhost:8000/llm/
-
+func CallCrawlAPIWithLLM(ctx context.Context, targetURL string) (string, error) {
+	base := os.Getenv("Crawl4AILLMUrl")
 	encodedTarget := url.PathEscape(targetURL)
 	apiURL := base + encodedTarget
 
-	req, err := http.NewRequest("GET", apiURL, nil)
+	parsedURL, err := url.Parse(apiURL)
 	if err != nil {
 		return "", err
 	}
 
-	q := req.URL.Query()
+	q := parsedURL.Query()
 	q.Set("q", `Extract the product name and the FINAL SELLING PRICE only.
 
-	STRICT RULES:
-	- Output MUST be a valid JSON object
-	- Do NOT include markdown, explanations, or extra text
-	- Do NOT include MRP, discounts, or crossed prices
-	- Do NOT wrap the JSON in quotes
-	- Do NOT return the JSON as a string
+    STRICT RULES:
+    - Output MUST be a valid JSON object
+    - Do NOT include markdown, explanations, or extra text
+    - Do NOT include MRP, discounts, or crossed prices
+    - Do NOT wrap the JSON in quotes
+    - Do NOT return the JSON as a string
 
-	Return ONLY this JSON format:
+    Return ONLY this JSON format:
 
-	{
-	"Product_name": "<string>",
-	"Product_price": <number>
-	}
-	`)
+    {
+    "Product_name": "<string>",
+    "Product_price": <number>
+    }
+    `)
 	q.Set("s", `{
-	"Product_name": "<string>",
-	"Product_price": <number>
-	}`)
+    "Product_name": "<string>",
+    "Product_price": <number>
+    }`)
 	q.Set("c", "0")
-	req.URL.RawQuery = q.Encode()
+	parsedURL.RawQuery = q.Encode()
 
-	req.Header.Set("Accept", "application/json")
-
-	//log.Printf("%s", req.URL.String())
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	body, err := llmClient.Get(ctx, parsedURL.String())
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-
 	return string(body), nil
 }
 

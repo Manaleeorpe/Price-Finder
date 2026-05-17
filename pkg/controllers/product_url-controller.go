@@ -33,12 +33,14 @@ func CheckProductPrice(w http.ResponseWriter, r *http.Request) {
 	parsed, _ := url.Parse(createProductUrl.Url)
 	createProductUrl.Marketplace = strings.TrimPrefix(parsed.Hostname(), "www.")
 
-	product, err := services.ScrapeProductObject(createProductUrl.Url, createProductUrl.Marketplace)
+	product, err := services.ScrapeProductObject(r.Context(), createProductUrl.Url, createProductUrl.Marketplace)
 
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	//adding the context
 
 	// 4️⃣ Save Product
 
@@ -188,7 +190,7 @@ func ShowOtherSimilarProducts(w http.ResponseWriter, r *http.Request) {
 
 		domain := u.Host
 
-		product, err := services.ScrapeProductObject(l.Link, domain)
+		product, err := services.ScrapeProductObject(r.Context(), l.Link, domain)
 		if err != nil {
 			continue
 		}
